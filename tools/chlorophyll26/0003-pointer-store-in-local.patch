@@ -1,0 +1,17 @@
+diff --git a/air/air_to_nir.c b/air/air_to_nir.c
+index b3ba56d..e5d5b7a 100644
+--- a/air/air_to_nir.c
++++ b/air/air_to_nir.c
+@@ -3082,6 +3082,12 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
+       struct air_val *sv = air_get(c, in->operands[0]);
+       if (!sv)
+          return false;
++      /* Into a LOCAL (an alloca) it can be dropped: loading a pointer back from
++       * memory is refused by itself, so nobody can read what was not written.
++       * iOS 26's glass shaders (RenderBox custom_fn) keep a texture that way.
++       */
++      if (val_is_pointerish(sv) && p->kind == AIR_VAL_PTR && p->ptr.class == AIR_PTR_SCRATCH)
++         return true;
+       if (val_is_pointerish(sv))
+          return air_error(c, "instruction: a store of a pointer into memory, which this "
+                              "frontend has no address to write");

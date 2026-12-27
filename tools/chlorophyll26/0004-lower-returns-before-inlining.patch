@@ -1,0 +1,15 @@
+diff --git a/air/air_to_nir.c b/air/air_to_nir.c
+index e5d5b7a..521ef13 100644
+--- a/air/air_to_nir.c
++++ b/air/air_to_nir.c
+@@ -5461,6 +5461,10 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
+     * point, which every consumer of this NIR assumes.
+     */
+    if (_mesa_hash_table_num_entries(c.fns)) {
++      /* A callee's early `ret` is a jump_return after nir_lower_goto_ifs, and nir_inline_functions copies the body in as is:
++       * the caller would return there instead of the callee, and its outputs stay undefined. Upstream does the same since
++       * its Turnip port (RenderBox's uber fragments fa16*mha4, which draw iOS 26's icons). */
++      NIR_PASS(_, c.nir, nir_lower_returns);
+       NIR_PASS(_, c.nir, nir_inline_functions);
+       NIR_PASS(_, c.nir, nir_opt_deref);
+       nir_remove_non_entrypoints(c.nir);

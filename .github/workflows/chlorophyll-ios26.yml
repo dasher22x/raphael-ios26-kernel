@@ -8,11 +8,11 @@ on:
     paths:
       - ".ci/0001-rgb8-444-2p.patch"
       - ".ci/0002-diag27.patch"
+      - "tools/chlorophyll26/**"
       - ".github/workflows/chlorophyll-ios26.yml"
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 jobs:
   build:
@@ -44,12 +44,16 @@ jobs:
         run: |
           set -euo pipefail
           git clone --depth 1 -b ios26 https://github.com/ry-diffusion/Bergamota.git "$RUNNER_TEMP/bergamota"
+          git -C "$RUNNER_TEMP/bergamota" fetch --depth 1 origin 3ec24cae2d5126a4f5211853a3532c360a3bdc04
+          git -C "$RUNNER_TEMP/bergamota" -c advice.detachedHead=false checkout FETCH_HEAD
           git clone --depth 1 -b ios26 https://github.com/ry-diffusion/Chlorophyll.git "$RUNNER_TEMP/bergamota/gpu/metal"
           cd "$RUNNER_TEMP/bergamota/gpu/metal"
           git fetch --depth 1 origin 3f17929f8ae519d02788701ca473acbb7ced9728
           git -c advice.detachedHead=false checkout FETCH_HEAD
           git apply "$GITHUB_WORKSPACE/.ci/0001-rgb8-444-2p.patch"
           if [ -f "$GITHUB_WORKSPACE/.ci/0002-diag27.patch" ]; then git apply "$GITHUB_WORKSPACE/.ci/0002-diag27.patch"; fi
+          for p in "$GITHUB_WORKSPACE"/tools/chlorophyll26/*.patch; do git apply "$p"; echo "applied $p"; done
+          test "$(grep -c nir_lower_returns air/air_to_nir.c)" = 1
           git submodule update --init --depth 1 mesa libdrm
           du -sh mesa libdrm
           ls mesa/meson.build libdrm/include/drm/drm.h
@@ -211,11 +215,3 @@ jobs:
           compression-level: 0
           retention-days: 14
           if-no-files-found: warn
-
-      - name: publish-latest
-        if: success()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release view ci-latest >/dev/null 2>&1 || gh release create ci-latest --prerelease --title "CI latest build" --notes "automatic build"
-          gh release upload ci-latest "$RUNNER_TEMP/out/Chlorophyll-ios26.tar.gz" "$RUNNER_TEMP/out/Chlorophyll-ios26.tar.gz.sha256" --clobber
