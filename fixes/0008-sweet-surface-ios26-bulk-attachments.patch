@@ -1,0 +1,78 @@
+SweetSurface: iOS 26's layout of the bulk attachments
+
+iOS 26 sends 0xa0 bytes with selector 27 (0x84 of attachments, then size, mask and
+surface id at +0x88/+0x90/+0x98) and reads them at +0x34 of the state page; the code
+had iOS 18's (0x70, +0x70/+0x78/+0x80, +0x30), took the id from the wrong place and
+dropped every call. Lost with them: the alpha mode (byte 0x64), by which a CAMetalLayer
+with premultiplied=NO tells the compositor to multiply its colours by alpha. The
+wallpaper's floating layer was added to the picture instead of blended: far too bright.
+
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index f158611..525cdaf 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -98,8 +98,9 @@ enum {
+ #define SWEET_SURFACE_STATE_VSEED       0x20    /* u32 values seed */
+ #define SWEET_SURFACE_STATE_YCBCR       0x24    /* u32 */
+ #define SWEET_SURFACE_STATE_VSIZE       0x28    /* u32 room the values need when fetched, 0: none */
+-#define SWEET_SURFACE_STATE_BULK        0x30    /* 0x70 bytes of bulk attachments */
+-#define SWEET_SURFACE_BULK_SIZE         0x70
++#define SWEET_SURFACE_STATE_BULK        0x34    /* iOS 26: 0x84 bytes of bulk attachments (iOS 18: 0x70 at 0x30) */
++#define SWEET_SURFACE_BULK_SIZE         0x84
++#define SWEET_SURFACE_BULK_ARG_SIZE     0x88    /* u64, then u64 mask, u32 surface id; 0xa0 in all */
+ #define kIOSurfaceLockReadOnly          0x1
+ 
+ static IOLock       *sweet_surface_lock;
+@@ -1837,39 +1838,42 @@ IOSurfaceRootUserClient::valueCall(uint32_t selector, IOExternalMethodArguments
+ }
+ 
+ /*
+- * Bulk attachments (colour space, transfer function, ...): 0x70 bytes, then at
+- * +0x70 their size, +0x78 a mask of the fields that changed, +0x80 the surface
+- * id. The fields, by their bit, are these byte ranges of the 0x70.
++ * Bulk attachments (colour space, transfer function, alpha mode, ...), as iOS 26
++ * lays them out: 0x84 bytes, then at +0x88 their size, +0x90 a mask of the
++ * fields that changed, +0x98 the surface id, 0xa0 bytes in all (iOS 18: 0x70,
++ * +0x70, +0x78, +0x80). The fields, by their bit, are these byte ranges of the
++ * 0x84; bit 14 is the alpha mode, 1: the colours are not premultiplied.
+  */
+ IOReturn
+ IOSurfaceRootUserClient::bulkAttachments(IOExternalMethodArguments *args)
+ {
+-	static const uint8_t field[15][2] = {
++	static const uint8_t field[22][2] = {
+ 		{ 0x00, 0x20 }, { 0x20, 0x30 }, { 0x30, 0x38 }, { 0x38, 0x39 }, { 0x39, 0x3a }, { 0x3a, 0x3b }, { 0x3b, 0x3c },
+ 		{ 0x3c, 0x3d }, { 0x3d, 0x3e }, { 0x3e, 0x3f }, { 0x3f, 0x40 }, { 0x40, 0x58 }, { 0x58, 0x5c }, { 0x5c, 0x64 },
+-		{ 0x64, 0x65 },
++		{ 0x64, 0x65 }, { 0x68, 0x70 }, { 0x70, 0x74 }, { 0x65, 0x66 }, { 0x66, 0x67 }, { 0x74, 0x80 }, { 0x80, 0x82 },
++		{ 0x82, 0x84 },
+ 	};
+ 	uint32_t len = 0, id;
+ 	uint64_t size, mask;
+ 	uint8_t *in = sweet_struct_in(args, &len);
+ 	SweetSurface *s;
+ 
+-	if (in == NULL || len < 0x84) {
++	if (in == NULL || len < SWEET_SURFACE_BULK_ARG_SIZE + 0x14) {
+ 		if (in != NULL) {
+ 			IOFreeData(in, len);
+ 		}
+ 		return kIOReturnBadArgument;
+ 	}
+-	memcpy(&size, in + 0x70, 8);
+-	memcpy(&mask, in + 0x78, 8);
+-	memcpy(&id, in + 0x80, 4);
++	memcpy(&size, in + SWEET_SURFACE_BULK_ARG_SIZE, 8);
++	memcpy(&mask, in + SWEET_SURFACE_BULK_ARG_SIZE + 8, 8);
++	memcpy(&id, in + SWEET_SURFACE_BULK_ARG_SIZE + 0x10, 4);
+ 	if (size > SWEET_SURFACE_BULK_SIZE || (s = sweet_surface_copy(id)) == NULL) {
+ 		IOFreeData(in, len);
+ 		return size > SWEET_SURFACE_BULK_SIZE ? kIOReturnBadArgument : kIOReturnNotFound;
+ 	}
+ 	uint8_t *bulk = (uint8_t *)s->state->getBytesNoCopy() + SWEET_SURFACE_STATE_BULK;
+ 	IOLockLock(sweet_surface_lock);
+-	for (unsigned i = 0; i < 15; i++) {
++	for (unsigned i = 0; i < sizeof(field) / sizeof(field[0]); i++) {
+ 		if ((mask & (1ull << i)) && field[i][1] <= size) {
+ 			memcpy(bulk + field[i][0], in + field[i][0], field[i][1] - field[i][0]);
+ 		}
