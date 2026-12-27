@@ -21,7 +21,12 @@ env:
 
 jobs:
   apple:
-    runs-on: macos-15
+    # any one of these is enough: the ARM Mac pool is often out of capacity, and the output is cross-compiled either way
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -62,7 +67,7 @@ jobs:
           cp $B/libbgair.dylib $B/libdrm.2.dylib out/
           (cd out && shasum -a 256 * | tee SHA256SUMS)
       - uses: actions/upload-artifact@v4
-        with: { name: loader26-apple, path: out/, if-no-files-found: error, retention-days: 30 }
+        with: { name: "loader26-apple-${{ matrix.os }}", path: out/, if-no-files-found: error, retention-days: 30 }
 
   gate:
     runs-on: ubuntu-24.04
