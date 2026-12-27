@@ -124,6 +124,9 @@ jobs:
               if [ "$p" = fd-screen-trim ] || [ "$p" = ir3-disk-cache-macho ]; then echo "SKIP $p (fallback in air_metal.c)"; continue; fi
             if git -C mesa apply "$HERE/patches/$p.patch" 2>"$D/$p.err"; then echo "applied $p"; else echo "SKIP $p: $(cat "$D/$p.err")"; fi
             done
+            # ours, and never skipped: a driver without them is not worth installing
+            for p in "$GITHUB_WORKSPACE"/tools/chlorophyll26/mesa/*.patch; do git -C mesa apply "$p"; echo "applied $p"; done
+            grep -q "IOSurface rows are multiples of 64" mesa/src/gallium/drivers/freedreno/freedreno_resource.c
             mkdir -p mesa/src/compiler/air
             for f in "$HERE"/air/*; do ln -sf "$f" "mesa/src/compiler/air/$(basename "$f")"; done
           fi

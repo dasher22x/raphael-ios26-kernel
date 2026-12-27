@@ -1,0 +1,37 @@
+diff --git a/src/gallium/drivers/freedreno/freedreno_gmem.c b/src/gallium/drivers/freedreno/freedreno_gmem.c
+index f7fa597..3cce169 100644
+--- a/src/gallium/drivers/freedreno/freedreno_gmem.c
++++ b/src/gallium/drivers/freedreno/freedreno_gmem.c
+@@ -742,6 +742,12 @@ fd_gmem_render_tiles(struct fd_batch *batch)
+          continue;
+       if (psurf->u.tex.first_layer < psurf->u.tex.last_layer)
+          sysmem = true;
++      /* Chlorophyll: an imported linear surface whose row is not a multiple of gmem_align_w pixels (see
++       * fd_resource_from_handle) cannot be resolved to from GMEM. */
++      struct fd_resource *rsc = fd_resource(psurf->texture);
++      if (rsc->b.is_shared && !rsc->layout.tile_mode &&
++          (rsc->layout.pitch0 & ((ctx->screen->info->gmem_align_w << fdl_cpp_shift(&rsc->layout)) - 1)))
++         sysmem = true;
+    }
+    if (pfb->zsbuf && pfb->zsbuf->u.tex.first_layer < pfb->zsbuf->u.tex.last_layer)
+       sysmem = true;
+diff --git a/src/gallium/drivers/freedreno/freedreno_resource.c b/src/gallium/drivers/freedreno/freedreno_resource.c
+index 4a1dc73..a2b493a 100644
+--- a/src/gallium/drivers/freedreno/freedreno_resource.c
++++ b/src/gallium/drivers/freedreno/freedreno_resource.c
+@@ -1552,6 +1552,15 @@ fd_resource_from_handle(struct pipe_screen *pscreen,
+    else
+       rsc->layout.pitchalign = MAX2(rsc->layout.pitchalign, 5);
+ 
++   /* Chlorophyll: IOSurface rows are multiples of 64 bytes, and at 8 or 16 bytes a pixel the GMEM rule above asks for 128
++    * or 256. Every RGBA16F surface whose row was an odd multiple of 64 was refused, so iconservicesagent composed app
++    * icons without the picture that fills their symbols (hollow icons; it depended on the symbol's width). Sampling and
++    * sysmem rendering need 64 only: take the surface as it is, and fd_gmem_render_tiles() draws into it in sysmem.
++    */
++   if (is_a6xx(screen) && handle->modifier == DRM_FORMAT_MOD_LINEAR &&
++       !(handle->stride & 63) && (handle->stride & ((1u << rsc->layout.pitchalign) - 1)))
++      rsc->layout.pitchalign = 6;
++
+    if (rsc->layout.pitch0 < (prsc->width0 * rsc->layout.cpp) ||
+        fd_resource_pitch(rsc, 0) != rsc->layout.pitch0)
+       goto fail;

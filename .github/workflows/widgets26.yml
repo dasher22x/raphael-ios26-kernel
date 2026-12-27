@@ -1,0 +1,47 @@
+name: widgets26
+
+# sweetplugins: registers apps together with their widgets and controls (tools/widgets26). Artifact only, read-only token.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/widgets26.yml"
+      - "tools/widgets26/**"
+
+permissions:
+  contents: read
+
+env:
+  BERG_SHA: 3ec24cae2d5126a4f5211853a3532c360a3bdc04
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Build
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26.*.app | sort -V | tail -1)"
+          git init -q berg; git -C berg remote add origin https://github.com/ry-diffusion/Bergamota
+          git -C berg fetch -q --depth 1 --filter=blob:none origin "$BERG_SHA"
+          git -C berg sparse-checkout set --no-cone "/tools/renegade/"
+          git -C berg -c advice.detachedHead=false checkout -q FETCH_HEAD
+          mkdir out
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=18.0 -O2 -fobjc-arc -Wall -Werror \
+            -framework Foundation tools/widgets26/sweetplugins.m -o out/sweetplugins
+          codesign -s - -f --entitlements tools/widgets26/uicache.entitlements out/sweetplugins
+          cp out/sweetplugins out/sweetplugins.unstripped
+          python3 -m venv v; v/bin/pip -q install capstone || true
+          v/bin/python -I berg/tools/renegade/pacstrip.py --sign out/sweetplugins
+          codesign -d --entitlements - out/sweetplugins; otool -L out/sweetplugins
+          (cd out && shasum -a 256 * | tee SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with: { name: "widgets26-${{ matrix.os }}", path: out/, if-no-files-found: error, retention-days: 30 }
