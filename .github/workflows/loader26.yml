@@ -1,0 +1,84 @@
+name: loader26
+
+# The iOS 26 screen loader and wallpaper fix (tools/loader26/README.md). Artifacts only: no release, read-only token.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/loader26.yml"
+      - "tools/loader26/**"
+
+permissions:
+  contents: read
+
+env:
+  CHL_SHA: 3f17929f8ae519d02788701ca473acbb7ced9728
+  BERG_SHA: 3ec24cae2d5126a4f5211853a3532c360a3bdc04
+  RAPH_SHA: 0bab83ab2b8e2c98cd587ac88e3156cfe7f60b20
+  BUNDLE_URL: https://github.com/2924000690-bit/raphael-ios26-kernel/releases/download/ci-latest/Chlorophyll-ios26.tar.gz
+  BUNDLE_SHA256: 561eb691962d3a4b20676f993778232ae7e99934bdfead866eadd2068a3018d6
+
+jobs:
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Xcode
+        run: |
+          XC=$(ls -d /Applications/Xcode_26.*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Sources (pinned)
+        run: |
+          set -euo pipefail
+          get() { git init -q "$3"; git -C "$3" remote add origin "https://github.com/$1"; git -C "$3" fetch -q --depth 1 --filter=blob:none origin "$2"; git -C "$3" sparse-checkout set --no-cone $4; git -C "$3" -c advice.detachedHead=false checkout -q FETCH_HEAD; test "$(git -C "$3" rev-parse HEAD)" = "$2"; }
+          get ry-diffusion/Chlorophyll "$CHL_SHA" chl "/src/ /inject/ /air/"
+          get ry-diffusion/Bergamota "$BERG_SHA" berg "/tools/sweetnet/"
+          git -C chl apply --include='src/*' --include='air/*' "$PWD/tools/loader26/0001-rgb8-444-2p.patch"
+          git -C chl apply "$PWD/tools/loader26/0002-diag.patch"
+          git -C chl apply "$PWD/tools/loader26/0003-inject-crossboot-guard.patch"
+          curl -fsSL --retry 3 -o bundle.tgz "$BUNDLE_URL"
+          echo "$BUNDLE_SHA256  bundle.tgz" | shasum -a 256 -c -
+          tar xzf bundle.tgz
+      - name: Build
+        run: |
+          set -euo pipefail
+          mkdir out obj
+          CC="xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=18.0"
+          for f in src/bgmtl.m inject/bgmtl_inject.m; do
+            $CC -O1 -g -fno-objc-arc -Wall -Wno-deprecated-declarations -Ichl/air -c chl/$f -o obj/$(basename $f .m).o
+          done
+          B=Chlorophyll.bundle
+          $CC -dynamiclib -o out/bgmtl-inject.dylib obj/bgmtl.o obj/bgmtl_inject.o $B/libbgair.dylib $B/libdrm.2.dylib \
+            -framework Foundation -framework Metal -framework IOSurface -framework IOKit \
+            -install_name /usr/local/lib/bgmtl/bgmtl-inject.dylib -Wl,-rpath,@loader_path
+          $CC -O2 -fobjc-arc -Wall -dynamiclib -install_name /usr/local/lib/sweetpb26.dylib -framework Foundation \
+            berg/tools/sweetnet/sweetpb26.m -o out/sweetpb26.dylib
+          for f in out/*.dylib; do xcrun strip -x $f; codesign -f -s - $f; codesign -v $f; otool -L $f; done
+          cp $B/libbgair.dylib $B/libdrm.2.dylib out/
+          (cd out && shasum -a 256 * | tee SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with: { name: loader26-apple, path: out/, if-no-files-found: error, retention-days: 30 }
+
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Build bgmtl-env.dylib
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq clang-18 lld-18 llvm-18
+          sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
+          [ -e /usr/bin/ld64.lld-18 ] || sudo ln -sf /usr/lib/llvm-18/bin/ld64.lld /usr/local/bin/ld64.lld-18
+          git init -q r && cd r
+          git remote add origin https://github.com/Gsjsjzhznsz/UniXNU-raphael-iOS18-K20Pro; git fetch -q --depth 1 --filter=blob:none origin "$RAPH_SHA"
+          git sparse-checkout set --no-cone /tools/raphael/bgmtl-env/ /tools/renegade/
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$RAPH_SHA"
+          PATH=/usr/local/bin:$PATH bash tools/raphael/bgmtl-env/build.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: loader26-gate, path: r/tools/raphael/bgmtl-env/bgmtl-env.dylib, if-no-files-found: error, retention-days: 30 }

@@ -1,0 +1,72 @@
+diff --git a/inject/bgmtl_inject.m b/inject/bgmtl_inject.m
+index 9f3d9f0..b9dc862 100644
+--- a/inject/bgmtl_inject.m
++++ b/inject/bgmtl_inject.m
+@@ -118,6 +118,35 @@ bb_state(int alive)
+    fclose(f);
+ }
+ 
++// raphael: backboardd launches on Metal that never became healthy, counted ACROSS boots. bgl-launch and bgmtl-env count only within
++// one boot, so a GPU fault that takes the whole phone down would be tried again at every boot. After BB_MAX_TRIES of them in a row
++// bgmtl-bb.off is written and backboardd stays on the CPU renderer. The count is on the disk before the device exists.
++#define F_BB_TRIES "/private/var/tmp/bgmtl-bb.tries"
++#define BB_MAX_TRIES 3
++static int
++bb_tries(void)
++{
++   int n = 0;
++   FILE *f = fopen(F_BB_TRIES, "r");
++   if (!f) return 0;
++   if (fscanf(f, "%d", &n) != 1 || n < 0) n = BB_MAX_TRIES;   // unreadable count: assume the worst
++   fclose(f);
++   return n;
++}
++
++static int
++bb_set_tries(int n)
++{
++   char m[16];
++   int len = snprintf(m, sizeof(m), "%d\n", n);
++   int fd = open(F_BB_TRIES, O_WRONLY | O_CREAT | O_TRUNC, 0644);
++   if (fd < 0) return 0;
++   int ok = write(fd, m, len) == len;
++   if (fcntl(fd, F_FULLFSYNC) != 0 && fsync(fd) != 0) ok = 0;
++   close(fd);
++   return ok && bb_tries() == n;
++}
++
+ static void
+ trip(const char *why)
+ {
+@@ -254,6 +283,7 @@ watchdog_bb(void *arg)
+          healthy_at = t + 10;
+       if (healthy_at && t == healthy_at && g_failures == 0) {
+          bb_state(1);
++         bb_set_tries(0);
+          ilog("backboardd: healthy (10 s after the first completed command buffer, no failure)");
+       }
+    }
+@@ -320,6 +350,14 @@ bb_init(void)
+    unsigned minor = 0;
+    int st = bgmtl_gpu_state(&minor);
+    if (st != 1) { ilog("backboardd: GPU state %d (1 = ready): stock", st); return; }
++   int tries = bb_tries();
++   if (tries >= BB_MAX_TRIES) {
++      ilog("backboardd: %d Metal launches in a row never became healthy: writing %s, stock", tries, F_BB_OFF);
++      FILE *off = fopen(F_BB_OFF, "w");
++      if (off) { fprintf(off, "%d Metal launches in a row never became healthy\n", tries); fclose(off); }
++      return;
++   }
++   if (!bb_set_tries(tries + 1)) { ilog("backboardd: %s cannot be written: stock", F_BB_TRIES); return; }   // no record, no guard: no Metal
+    // A/B switch: freedreno without batch reordering (FD_MESA_DEBUG=inorder)
+    if (exists("/private/var/tmp/bgmtl-bb.inorder")) { setenv("FD_MESA_DEBUG", "inorder", 1); ilog("backboardd: FD_MESA_DEBUG=inorder"); }
+    // A/B switch: any FD_MESA_DEBUG flags (e.g. "sysmem", "nobin", "nolrz"), one word per line or comma-separated
+@@ -356,7 +394,7 @@ bb_init(void)
+    CFPreferencesSetAppValue(CFSTR("CAEnableIOSurfaceCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
+    CFPreferencesSetAppValue(CFSTR("CAEnableDeepFramebuffer"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
+    id dev = bgmtl_create_device();
+-   if (!dev) { ilog("backboardd: no device could be made: stock"); return; }
++   if (!dev) { ilog("backboardd: no device could be made: stock"); bb_set_tries(tries); return; }
+    void (*add)(id) = (void (*)(id))dlsym(RTLD_DEFAULT, "MTLAddDevice");
+    NSArray *(*all)(void) = (NSArray * (*)(void))dlsym(RTLD_DEFAULT, "MTLCopyAllDevices");
+    if (!add || !all) { ilog("backboardd: Metal registration entry points missing: stock"); return; }
