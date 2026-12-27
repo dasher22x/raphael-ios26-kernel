@@ -1,9 +1,7 @@
 name: publish-any
 
 on:
-  workflow_run:
-    workflows: ["xnu-ios26-raphael-wifi"]
-    types: [completed]
+  workflow_dispatch:
 
 permissions:
   contents: write

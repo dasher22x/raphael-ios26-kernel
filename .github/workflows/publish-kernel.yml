@@ -1,13 +1,6 @@
 name: publish-kernel
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/publish-kernel.yml"
-  workflow_run:
-    workflows: ["xnu-ios26-raphael", "xnu-ios26-raphael-wifi"]
-    types: [completed]
   workflow_dispatch:
     inputs:
       run_id:

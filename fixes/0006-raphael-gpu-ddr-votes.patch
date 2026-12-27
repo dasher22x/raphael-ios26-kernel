@@ -1,0 +1,181 @@
+Subject: gpu: A640 DDR votes per GPU level, working sweetgpufreq=N
+
+The A640 bandwidth table had one vote (1799000 KB/s, the stock 257 MHz value)
+and every GX level used it. Add the votes the stock raphael kernel uses at
+427, 499 and 585 MHz. sweetgpuddr=0 restores the single vote.
+
+sweetgpufreq=N with a digit was parsed as a number and ignored, leaving the
+GPU at 257 MHz; read it as a string. kern.sweet_gpu gains ddr_kbps=.
+
+diff --git a/bsd/dev/sweet_a630.c b/bsd/dev/sweet_a630.c
+index c319c78..0ca7d5e 100644
+--- a/bsd/dev/sweet_a630.c
++++ b/bsd/dev/sweet_a630.c
+@@ -2478,8 +2478,30 @@ a640_perf_table(uint32_t *ack)
+ }
+ 
+ /*
+- * BW table with two levels (off, and the 257 MHz pwrlevel's DDR usecase 1799000 KB/s), BCM votes computed as the nabu
+- * vendor flow does from the live cmd-db: DDR group SH0, MC0, ACV (bus widths 16, 4; ACV = BIT(3) ACV_APPS) and the
++ * DDR bandwidth per GPU level (0006). The table used to hold one vote, the 257 MHz pwrlevel's 1799000 KB/s, and every GX
++ * level asked for it, so 585 MHz ran with the DDR vote of the lowest level. These are the qcom,bus-freq usecases of the
++ * stock raphael kernel (MiCode raphael-p-oss, sm8150-v2.dtsi): 257 and 345 MHz usecase 3, 427 usecase 6, 499 usecase 9,
++ * 585 usecase 11. sweetgpuddr=0 goes back to the single vote.
++ */
++static uint32_t a640_ddr = 1;           /* sweetgpuddr=0: 1799000 KB/s at every level */
++static const uint32_t a640_ddr_kbps[] = { 0, 1799000, 3067000, 6215000, 8363000 };
++static const uint8_t a640_ddr_of_level[] = { 0, 1, 1, 2, 3, 4 };        /* gpu_levels_a640 index -> a640_ddr_kbps index */
++#define A640_DDR_LEVELS         (a640_ddr ? (unsigned)(sizeof(a640_ddr_kbps) / sizeof(a640_ddr_kbps[0])) : 2u)
++_Static_assert(sizeof(a640_ddr_of_level) == sizeof(gpu_levels_a640) / sizeof(gpu_levels_a640[0]), "a DDR vote for every level");
++
++/* The BW table index GX level lvl votes for (the off level still names index 1, as before). */
++static uint32_t
++a640_bw_index(unsigned lvl)
++{
++	if (!a640_ddr || lvl == 0 || lvl >= sizeof(a640_ddr_of_level)) {
++		return 1;
++	}
++	return a640_ddr_of_level[lvl];
++}
++
++/*
++ * BW table: off, then the DDR votes above. BCM votes computed as the nabu vendor flow does from the live cmd-db: DDR
++ * group SH0, MC0, ACV (bus widths 16, 4; ACV = BIT(3) ACV_APPS) and the
+  * CNOC path SH2, SN15, SN3 (width 8, 100 KB/s). Within a group the BCMs are sorted by VCD; the last of each VCD run
+  * carries the commit bit (30), level 1 entries also the valid bit (29) and the vote. Layout as v1 (159 dwords).
+  */
+@@ -2491,8 +2513,9 @@ struct a640_bcm {
+ 	uint8_t vcd;
+ };
+ 
++/* kbps[0] is the off level; levels 1..n-1 get their vote in data row 1..n-1. */
+ static bool
+-a640_bw_group(struct a640_bcm *b, uint32_t kbps, uint32_t *m, unsigned addr_at, unsigned data_at, unsigned row, unsigned wait_at)
++a640_bw_group(struct a640_bcm *b, const uint32_t *kbps, unsigned n, uint32_t *m, unsigned addr_at, unsigned data_at, unsigned row, unsigned wait_at)
+ {
+ 	for (unsigned i = 0; i < 3; i++) {
+ 		if (!cmddb_bcm(b[i].name, &b[i].addr, &b[i].unit, &b[i].width, &b[i].vcd) || !b[i].unit ||
+@@ -2512,19 +2535,22 @@ a640_bw_group(struct a640_bcm *b, uint32_t kbps, uint32_t *m, unsigned addr_at,
+ 	}
+ 	for (unsigned i = 0; i < 3; i++) {
+ 		bool commit = i == 2 || b[i].vcd != b[i + 1].vcd;
+-		uint32_t cbit = commit ? (1u << 30) : 0, vote = 8;
+-		if (b[i].bus_width) {
+-			uint64_t peak = (uint64_t)kbps * 1000 * b[i].width / b[i].bus_width / b[i].unit;
+-			vote = peak > 0x3fff ? 0x3fff : (peak ? (uint32_t)peak : 1u);
+-		}
++		uint32_t cbit = commit ? (1u << 30) : 0;
+ 		m[addr_at + i] = b[i].addr;
+ 		m[data_at + i] = cbit;
+-		m[data_at + row + i] = cbit | (1u << 29) | vote;
+ 		if (commit) {
+ 			m[wait_at] |= 1u << i;
+ 		}
+-		printf("SWEET GPU: BCM %-4s vcd %u addr 0x%05x unit %u width %u -> vote %#010x\n", b[i].name, b[i].vcd, b[i].addr,
+-		    b[i].unit, b[i].width, cbit | (1u << 29) | vote);
++		for (unsigned l = 1; l < n; l++) {
++			uint32_t vote = 8;
++			if (b[i].bus_width) {
++				uint64_t peak = (uint64_t)kbps[l] * 1000 * b[i].width / b[i].bus_width / b[i].unit;
++				vote = peak > 0x3fff ? 0x3fff : (peak ? (uint32_t)peak : 1u);
++			}
++			m[data_at + l * row + i] = cbit | (1u << 29) | vote;
++			printf("SWEET GPU: BCM %-4s vcd %u addr 0x%05x unit %u width %u: %u KB/s -> vote %#010x\n", b[i].name, b[i].vcd,
++			    b[i].addr, b[i].unit, b[i].width, kbps[l], cbit | (1u << 29) | vote);
++		}
+ 	}
+ 	return true;
+ }
+@@ -2534,15 +2560,17 @@ a640_bw_table(uint32_t *ack)
+ {
+ 	uint32_t m[BW_TBL_DW];
+ 	struct a640_bcm ddr[3] = { { "SH0", 16, 0, 0, 0, 0 }, { "MC0", 4, 0, 0, 0, 0 }, { "ACV", 0, 0, 0, 0, 0 } };
++	static const uint32_t cnoc_kbps[2] = { 0, 100 };
+ 	struct a640_bcm cnoc[3] = { { "SH2", 8, 0, 0, 0, 0 }, { "SN15", 8, 0, 0, 0, 0 }, { "SN3", 8, 0, 0, 0, 0 } };
+ 
+ 	bzero(m, sizeof(m));
+ 	m[0] = MSG_HDR(H2F_MSG_BW_VOTE_TBL, BW_TBL_DW, 0);
+-	m[1] = 2;               /* bw_level_num: off, 257 MHz */
++	m[1] = A640_DDR_LEVELS; /* bw_level_num: off and the DDR votes */
+ 	m[2] = 3;               /* cnoc_cmds_num */
+ 	m[3] = 3;               /* ddr_cmds_num */
+ 	/* payload offsets + 1 for the header: cnoc_addrs at 6, cnoc_data 12 (rows of 6), ddr_addrs 24, ddr_data 32 (rows of 8) */
+-	if (!a640_bw_group(ddr, 1799000, m, 24, 32, 8, 5) || !a640_bw_group(cnoc, 100, m, 6, 12, 6, 4)) {
++	if (!a640_bw_group(ddr, a640_ddr_kbps, A640_DDR_LEVELS, m, 24, 32, 8, 5) ||
++	    !a640_bw_group(cnoc, cnoc_kbps, 2, m, 6, 12, 6, 4)) {
+ 		return false;
+ 	}
+ 	return hfi_cmd("H2F_MSG_BW_VOTE_TBL (v2)", m, BW_TBL_DW, ack, 19);
+@@ -2705,7 +2733,7 @@ gmu_oob_clear(unsigned req)
+ }
+ 
+ /*
+- * A640 GX power-up through HFI v2, in the nabu vendor order: GX_BW_PERF_VOTE (ack type 1, perf level, bw level 1),
++ * A640 GX power-up through HFI v2, in the nabu vendor order: GX_BW_PERF_VOTE (ack type 1, perf level, its DDR vote),
+  * OOB GPU_SET, H2F_MSG_START, the GMU keep-alive, then wait for GX on (SPTPRAC_PWR_CLK_STATUS GX_HM_GDSC/CLK off bits
+  * 6/7 clear) and the AHB fence open (AO_AHB_FENCE_CTRL 0).
+  */
+@@ -2713,7 +2741,7 @@ static bool
+ a640_gx_on(unsigned lvl)
+ {
+ 	uint32_t ack[19];
+-	uint32_t vote[4] = { MSG_HDR(H2F_MSG_GX_BW_PERF_VOTE, 4, 0), 1, lvl, 1 };
++	uint32_t vote[4] = { MSG_HDR(H2F_MSG_GX_BW_PERF_VOTE, 4, 0), 1, lvl, a640_bw_index(lvl) };
+ 	uint32_t start[1] = { MSG_HDR(H2F_MSG_START, 1, 0) };
+ 
+ 	if (!hfi_cmd("H2F_MSG_GX_BW_PERF_VOTE", vote, 4, ack, 19)) {
+@@ -4463,8 +4491,8 @@ gpu_set_level(unsigned lvl)
+ 	a630_quiet = 1;
+ 	bool ok;
+ 	if (gb->a640) {
+-		/* non-legacy a6xx_gmu_set_freq -> a6xx_hfi_set_freq: H2F_MSG_GX_BW_PERF_VOTE (ack type 1, level, bw 1) */
+-		uint32_t ack[19], vote[4] = { MSG_HDR(H2F_MSG_GX_BW_PERF_VOTE, 4, 0), 1, lvl, 1 };
++		/* non-legacy a6xx_gmu_set_freq -> a6xx_hfi_set_freq: H2F_MSG_GX_BW_PERF_VOTE (ack type 1, level, its DDR vote) */
++		uint32_t ack[19], vote[4] = { MSG_HDR(H2F_MSG_GX_BW_PERF_VOTE, 4, 0), 1, lvl, a640_bw_index(lvl) };
+ 		ok = hfi_cmd("H2F_MSG_GX_BW_PERF_VOTE", vote, 4, ack, 19);
+ 	} else {
+ 		gpu_wr(gmu, GMU_DCVS_ACK_OPTION, 0);
+@@ -4667,7 +4695,7 @@ static int
+ sweet_gpu_sysctl SYSCTL_HANDLER_ARGS
+ {
+ #pragma unused(arg1, arg2)
+-	char buf[768], pids[96];
++	char buf[896], pids[96];
+ 	uint32_t clients = 0;
+ 	const char *state = !a630_dev.ready ? "off" : a630_dev.lost ? "lost" : a630_awake ? "on" : "slumber";
+ 	unsigned lvl = a630_awake ? a630_level : 0;
+@@ -4683,9 +4711,9 @@ sweet_gpu_sysctl SYSCTL_HANDLER_ARGS
+ 		tot += res_ns[i];
+ 	}
+ 	n = snprintf(buf, sizeof(buf),
+-	    "state=%s level=%u mhz=%u max_level=%u freq=%s busy_pct=%llu clients=%u pids=%s submitted=%u completed=%u "
++	    "state=%s level=%u mhz=%u ddr_kbps=%u max_level=%u freq=%s busy_pct=%llu clients=%u pids=%s submitted=%u completed=%u "
+ 	    "suspends=%u resumes=%u recoveries=%u hangs=%u idle_ms=%u hwcg=%u boost_level=%u boosted=%u submits_100ms=%u dcvs_sets=%u dcvs_errors=%u input_level=%u input_ms=%u input_boosts=%u input_boosted=%u input_votes=%u gvm_tables=%u/%u gvm_free_ranges=%u total_ms=%llu res_ms=",
+-	    state, lvl, lvl ? gpu_levels[lvl].mhz : 0, a630_level_max, a630_gov ? "gov" : "fixed", gov_busy_pct, clients, pids,
++	    state, lvl, lvl ? gpu_levels[lvl].mhz : 0, gb->a640 && lvl ? a640_ddr_kbps[a640_bw_index(lvl)] : 0, a630_level_max, a630_gov ? "gov" : "fixed", gov_busy_pct, clients, pids,
+ 	    a630_dev.seqno, a630_dev.ready && cp_memory ? *(volatile uint32_t *)(cp_memory + SCRATCH_OFF + SCRATCH_FENCE) : 0,
+ 	    a630_suspends, a630_resumes, a630_recoveries, a630_dev.hangs, a630_idle_ms, a630_hwcg, a630_boost_level, (unsigned)(a630_boost_level && mach_absolute_time() < gov_boost_until), gov_rate, a630_level_sets, a630_dcvs_errors,
+ 	    a630_input_level, a630_input_ms, a630_input_events, (unsigned)(a630_input_level && mach_absolute_time() < a630_input_until), a630_input_votes, ptp_used, (unsigned)PTP_PAGES, gvm_nfree, tot / NSEC_PER_MSEC);
+@@ -4963,6 +4991,9 @@ sweet_a630_probe(void)
+ 			a640_gmuvar = (uint32_t)v;
+ 		}
+ 
++		if (PE_parse_boot_argn("sweetgpuddr", &v, sizeof(v))) {
++			a640_ddr = v != 0;
++		}
+ 		if (PE_parse_boot_argn("sweetgpuidle", &v, sizeof(v)) && v > 0) {
+ 			a630_idle_ms = (uint32_t)MIN(v, 600000);
+ 		}
+@@ -4999,7 +5030,11 @@ sweet_a630_probe(void)
+ 			a630_level_max = GPU_NLEVELS - 1;
+ 		}
+ 		fb[0] = 0;
+-		if (PE_parse_boot_argn("sweetgpufreq", fb, sizeof(fb))) {
++		/*
++		 * 0006: PE_parse_boot_argn stores an all-digit value as a number, so "sweetgpufreq=5" left the byte 5, not the
++		 * character '5', in fb: no branch matched and the GPU stayed at the lowest level. Ask for the string.
++		 */
++		if (PE_parse_boot_arg_str("sweetgpufreq", fb, sizeof(fb))) {
+ 			if (fb[0] == 'g') {
+ 				a630_gov = 1;                   /* starts at the lowest level, the governor moves it */
+ 			} else if (fb[0] >= '1' && fb[0] <= '9') {

@@ -29,8 +29,8 @@ env:
   MACOS_VERSION: "26.5"
   KERNEL_CONFIG: "DEVELOPMENT"
   MACHINE_CONFIG: ${{ inputs.machine_config || 'SWEET' }}
-  BERG_REPO: https://codeload.github.com/ry-diffusion/Bergamota/tar.gz/refs/heads/ios26
-  RAPH_REPO: https://codeload.github.com/Gsjsjzhznsz/UniXNU-raphael-iOS18-K20Pro/tar.gz/refs/heads/main
+  BERG_REPO: https://codeload.github.com/ry-diffusion/Bergamota/tar.gz/3ec24cae2d5126a4f5211853a3532c360a3bdc04
+  RAPH_REPO: https://codeload.github.com/Gsjsjzhznsz/UniXNU-raphael-iOS18-K20Pro/tar.gz/0bab83ab2b8e2c98cd587ac88e3156cfe7f60b20
 
 jobs:
   build:
@@ -79,12 +79,12 @@ jobs:
           cp "$RPS/0268-stage-sweet-scanout.sh" "$PDIR/zz-raphael-0268-stage.sh"
           cp "$RPS/0274-stage-raphael-dsi.sh" "$PDIR/zz-raphael-0274-stage.sh"
 
-          # 3) local fixes, applied last (0005+ must sort after zz-raphael-*; zz-fix-* sorts before it)
+          # 3) local fixes, applied last (0005-0009 must sort after zz-raphael-*; zz-fix-* sorts before it)
           if [ -d fixes ] && ls fixes/*.patch >/dev/null 2>&1; then
             for f in fixes/*.patch; do
               base=$(basename "$f")
               case "$base" in
-                0005-*) cp "$f" "$PDIR/zz-raphael-zzfix-$base";;
+                000[5-9]-*) cp "$f" "$PDIR/zz-raphael-zzfix-$base";;
                 *) cp "$f" "$PDIR/zz-fix-$base";;
               esac
             done
@@ -191,16 +191,3 @@ jobs:
           git commit -m "ci: record failure of run ${{ github.run_id }}" || true
           git push origin HEAD:main || true
 
-      # 成功就把内核发成 release，公开仓库的 release 资源无需登录即可下载
-      - name: Publish kernel
-        if: success()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          ls -la out
-          TAG="ci-$(echo ${{ github.sha }} | cut -c1-7)-${{ github.run_number }}"
-          gh release create "$TAG" out/kernel.* \
-            --title "$TAG" \
-            --notes "kernel from run ${{ github.run_id }} (${{ github.sha }})" || true
-          echo "release tag: $TAG"

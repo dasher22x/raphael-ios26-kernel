@@ -9,12 +9,6 @@ on:
       keep_going:
         description: make -k
         default: "true"
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/wifi-raphael.yml"
-      - "fixes/**"
-      - ".ci/**"
 
 concurrency:
   group: xnu-ios26-raphael-wifi-${{ github.ref }}
